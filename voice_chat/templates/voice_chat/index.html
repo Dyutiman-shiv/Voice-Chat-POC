@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Voice Chat with OpenAI</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            line-height: 1.6;
+        }
+        h1 {
+            color: #333;
+            border-bottom: 2px solid #eee;
+            padding-bottom: 10px;
+        }
+        #status {
+            margin: 15px 0;
+            padding: 10px;
+            border-radius: 5px;
+        }
+        .connected {
+            background: #e6f4ea;
+            color: #137333;
+        }
+        .disconnected {
+            background: #fce8e6;
+            color: #c5221f;
+        }
+        .speaking {
+            background: #e8f0fe;
+            color: #1a73e8;
+        }
+        #controls {
+            margin: 20px 0;
+            padding: 15px;
+            background: #f5f5f5;
+            border-radius: 5px;
+        }
+        button {
+            padding: 10px 15px;
+            margin-right: 10px;
+            background: #4285f4;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        button:hover {
+            background: #3367d6;
+        }
+        button:disabled {
+            background: #cccccc;
+            cursor: not-allowed;
+        }
+        #streaming-text {
+            margin: 20px 0;
+            padding: 15px;
+            background: #f0f0f0;
+            border-radius: 5px;
+            min-height: 100px;
+        }
+        #log {
+            height: 200px;
+            overflow-y: auto;
+            border: 1px solid #ddd;
+            padding: 10px;
+            background: #f9f9f9;
+            margin-top: 20px;
+            font-family: monospace;
+            font-size: 13px;
+        }
+        .ai-message.db-response {
+            background-color: #e0f7fa;
+            border-left: 4px solid #00bcd4;
+            padding-left: 12px;
+        }
+        /* Add to your existing styles */
+        .db-status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 4px;
+        }
+        .db-status.connected {
+            background-color: #e6f4ea;
+            border-left: 4px solid #137333;
+        }
+        .db-status.disconnected {
+            background-color: #fce8e6;
+            border-left: 4px solid #c5221f;
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/pcm-player@0.0.12/dist/index.min.js"></script>
+</head>
+<body>
+    <h1>Voice Chat with OpenAI</h1>
+    
+    <div id="status" class="disconnected">Status: Disconnected</div>
+    
+    <div id="controls">
+        <button id="connectBtn">Connect</button>
+        <button id="startBtn" disabled>Start Speaking</button>
+        <button id="stopBtn" disabled>Stop Speaking</button>
+        <button id="testAudioBtn" onclick="checkAudioPlayback()">Test Audio</button>
+        <button id="testDbBtn" onclick="testDatabaseConnection()">Test Database</button>
+    </div>
+    
+    <div id="streaming-text"></div>
+    
+    <div id="log"></div>
+    
+    <script>
+        // DOM elements
+        const statusDiv = document.getElementById('status');
+        const connectBtn = document.getElementById('connectBtn');
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const logDiv = document.getElementById('log');
+        const streamingTextDiv = document.getElementById('streaming-text');
+        
+        // Variables
+        let socket;
+        let audioStream;
+        let audioContext;
+        let sourceNode;
+        let processorNode;
+        let isRecording = false;
+
+        // Global variables for audio handling
+        let audioChunks = [];  // To store audio chunks
+        let isPlayingAudio = false;  // Flag to track audio playback state
+
+        // PCM Player globals
+        let pcmPlayer = null;
+        let pcmChunksReceived = 0;
+        
+        // Functions
+        function updateStatus(message, className) {
+            statusDiv.textContent = `Status: ${message}`;
+            statusDiv.className = className;
+        }
+        
+        function log(message) {
+            const entry = document.createElement('div');
+            entry.textContent = `${new Date().toLocaleTimeString()}: ${message}`;
+            logDiv.appendChild(entry);
+            logDiv.scrollTop = logDiv.scrollHeight;
+        }
+        
+        function connectWebSocket() {
+            const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const wsUrl = `${wsProtocol}//${window.location.host}/ws/voice_chat/`;
+            
+            log(`Connecting to WebSocket at ${wsUrl}`);
+            socket = new WebSocket(wsUrl);
+            
+            socket.onopen = function(e) {
+                updateStatus('Connected', 'connected');
+                log('WebSocket connection established');
+                connectBtn.disabled = true;
+                startBtn.disabled = false;
+            };
+            
+            socket.onmessage = function(event) {
+                if (typeof event.data === 'string') {
+                    try {
+                        const data = JSON.parse(event.data);
+                        console.log("Received WebSocket message:", data);
+                        
+                        if (data.type === 'db_test_result') {
+                            console.log("Database test result received:", data);
+                            const statusClass = data.success ? 'connected' : 'disconnected';
+                            const statusDiv = document.createElement('div');
+                            statusDiv.className = `db-status ${statusClass}`;
+                            statusDiv.textContent = data.message;
+                            streamingTextDiv.appendChild(statusDiv);
+                            log(`Database test result: ${data.message}`);
+                        } 
+                        else if (data.type === 'processing_db_query') {
+                            updateStatus('Querying Database...', 'speaking');
+                            log("Processing database query: " + data.text);
+                        }
+                        else if (data.type === 'assistant_response' && data.is_db_query) {
+                            const aiMessage = document.createElement('div');
+                            aiMessage.className = 'ai-message db-response';
+                            aiMessage.textContent = data.text;
+                            streamingTextDiv.appendChild(aiMessage);
+                            log("Database query results received");
+                        }
+                        
+                        if (data.type === 'transcription') {
+                            // Display user's transcribed text
+                            streamingTextDiv.textContent = data.text;
+                        } else if (data.type === 'assistant_response') {
+                            // Display AI's text response
+                            const aiMessage = document.createElement('div');
+                            aiMessage.className = 'ai-message';
+                            aiMessage.textContent = data.text;
+                            streamingTextDiv.appendChild(aiMessage);
+                        } else if (data.type === 'audio_complete') {
+                            // Audio streaming is finished
+                            console.log("Audio streaming complete");
+                            log("Voice response complete");
+                            
+                            // Optional: flush any remaining audio
+                            if (pcmPlayer) {
+                                pcmPlayer.flush();
+                            }
+                        }
+                    } catch (e) {
+                        console.error("Error parsing message:", e);
+                    }
+                } else {
+                    // Better binary data handling
+                    if (event.data) {
+                        // Log the exact data type and properties
+                        const dataType = event.data.constructor.name;
+                        const size = event.data.byteLength || (event.data.size || 0);
+                        console.log(`Received audio chunk, type: ${dataType}, size: ${size} bytes`);
+                        
+                        if (size > 0) {
+                            playAudioResponse(event.data);
+                        } else {
+                            console.log("Skipping empty binary message");
+                        }
+                    } else {
+                        console.log("Received null/undefined binary data");
+                    }
+                }
+            };
+            
+            socket.onclose = function(event) {
+                if (event.wasClean) {
+                    updateStatus(`Disconnected (code=${event.code})`, 'disconnected');
+                } else {
+                    updateStatus('Connection lost', 'disconnected');
+                }
+                
+                connectBtn.disabled = false;
+                startBtn.disabled = true;
+                stopBtn.disabled = true;
+                log(`WebSocket connection closed: ${event.reason}`);
+            };
+            
+            socket.onerror = function(error) {
+                updateStatus('Error', 'disconnected');
+                log(`WebSocket error: ${error.message || 'Unknown error'}`);
+            };
+        }
+        
+        function startRecording() {
+            // Initialize PCM player for new session
+            initPCMPlayer();
+            
+            // Clear any previous audio
+            audioChunks = [];
+            isPlayingAudio = false;
+            
+            streamingTextDiv.textContent = '';
+            
+            // Create audio context
+            audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+            
+            navigator.mediaDevices.getUserMedia({ audio: true })
+                .then(stream => {
+                    audioStream = stream;
+                    
+                    // Create source node from microphone
+                    sourceNode = audioContext.createMediaStreamSource(stream);
+                    
+                    // Set up script processor for audio processing
+                    processorNode = audioContext.createScriptProcessor(4096, 1, 1);
+                    
+                    processorNode.onaudioprocess = function(e) {
+                        if (!isRecording) return;
+                        
+                        // Get raw audio data from microphone
+                        const inputBuffer = e.inputBuffer;
+                        const inputData = inputBuffer.getChannelData(0);
+                        
+                        // Convert float32 data to PCM16 (16-bit signed integers)
+                        const pcm16 = convertToPCM16(inputData);
+                        
+                        // Send PCM16 data to server
+                        if (socket && socket.readyState === WebSocket.OPEN) {
+                            socket.send(pcm16.buffer);
+                        }
+                    };
+                    
+                    // Connect the audio processing graph
+                    sourceNode.connect(processorNode);
+                    processorNode.connect(audioContext.destination);
+                    
+                    isRecording = true;
+                    updateStatus('Speaking...', 'speaking');
+                    startBtn.disabled = true;
+                    stopBtn.disabled = false;
+                    log('Recording started with Web Audio API');
+                    
+                    if (socket && socket.readyState === WebSocket.OPEN) {
+                        socket.send(JSON.stringify({
+                            type: 'start_conversation'
+                        }));
+                    }
+                })
+                .catch(error => {
+                    log(`Error accessing microphone: ${error.message || error}`);
+                });
+        }
+        
+        function stopRecording() {
+            if (isRecording) {
+                isRecording = false;
+                
+                // Disconnect and clean up audio nodes
+                if (processorNode) {
+                    processorNode.disconnect();
+                    sourceNode.disconnect();
+                }
+                
+                // Stop all tracks from the stream
+                if (audioStream) {
+                    audioStream.getTracks().forEach(track => track.stop());
+                }
+                
+                updateStatus('Connected', 'connected');
+                startBtn.disabled = false;
+                stopBtn.disabled = true;
+                
+                if (socket && socket.readyState === WebSocket.OPEN) {
+                    socket.send(JSON.stringify({
+                        type: 'end_conversation'
+                    }));
+                }
+            }
+        }
+        
+        // Helper function to convert Float32Array to Int16Array (PCM16)
+        function convertToPCM16(float32Array) {
+            const int16Array = new Int16Array(float32Array.length);
+            
+            for (let i = 0; i < float32Array.length; i++) {
+                // Convert -1.0 to 1.0 float to -32768 to 32767 int
+                const s = Math.max(-1, Math.min(1, float32Array[i]));
+                int16Array[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+            }
+            
+            return int16Array;
+        }
+        
+        // Initialize PCM Player function
+        function initPCMPlayer() {
+            try {
+                // Clean up existing player if any
+                if (pcmPlayer) {
+                    pcmPlayer.destroy();
+                }
+                
+                // Create new PCM player with OpenAI's format
+                pcmPlayer = new PCMPlayer({
+                    encoding: 'int16',
+                    channels: 1,
+                    sampleRate: 24000,
+                    flushingTime: 1000
+                });
+                
+                pcmChunksReceived = 0;
+                log("PCM Player initialized");
+            } catch (e) {
+                console.error("Error initializing PCM Player:", e);
+                log("Error initializing audio system: " + e.message);
+            }
+        }
+
+        // Modified audio response handler with better format checking
+        function playAudioResponse(audioData) {
+            // Skip empty chunks
+            if (!audioData || audioData.byteLength === 0) {
+                console.log("Skipping empty audio chunk");
+                return;
+            }
+            
+            // Initialize player if needed
+            if (!pcmPlayer) {
+                initPCMPlayer();
+            }
+            
+            try {
+                // Handle different input types
+                if (audioData instanceof Blob) {
+                    // If it's a Blob, read it as ArrayBuffer first
+                    const reader = new FileReader();
+                    reader.onload = function() {
+                        try {
+                            pcmPlayer.feed(reader.result);
+                            pcmChunksReceived++;
+                            console.log(`Playing blob chunk #${pcmChunksReceived} (${audioData.size} bytes)`);
+                        } catch (e) {
+                            console.error("Error playing converted blob:", e);
+                        }
+                    };
+                    reader.readAsArrayBuffer(audioData);
+                } else {
+                    // Make sure we have an ArrayBuffer
+                    let buffer = audioData;
+                    
+                    // If we have raw audioData but not an ArrayBuffer, create one
+                    if (!(audioData instanceof ArrayBuffer) && !(audioData.buffer instanceof ArrayBuffer)) {
+                        console.log("Converting to ArrayBuffer from:", typeof audioData);
+                        // Create a buffer copy if needed
+                        const dataArray = new Uint8Array(audioData.byteLength);
+                        for (let i = 0; i < audioData.byteLength; i++) {
+                            dataArray[i] = audioData[i];
+                        }
+                        buffer = dataArray.buffer;
+                    }
+                    
+                    // Feed the buffer to the player
+                    pcmPlayer.feed(buffer);
+                    pcmChunksReceived++;
+                    
+                    // Only log every few chunks to avoid flooding
+                    if (pcmChunksReceived % 5 === 0) {
+                        log(`Playing chunk #${pcmChunksReceived} (${buffer.byteLength} bytes)`);
+                    }
+                }
+            } catch (e) {
+                console.error("Error playing audio chunk:", e);
+            }
+        }
+
+        // Add this test function
+        function checkAudioPlayback() {
+            if (!pcmPlayer) {
+                initPCMPlayer();
+            }
+            
+            // Generate a test tone
+            const sampleRate = 24000;
+            const duration = 0.5; // half second
+            const frequency = 440; // A4 note
+            const samples = Math.floor(sampleRate * duration);
+            const testBuffer = new Int16Array(samples);
+            
+            // Create a simple sine wave
+            for (let i = 0; i < samples; i++) {
+                testBuffer[i] = Math.sin(2 * Math.PI * frequency * i / sampleRate) * 32767 * 0.5;
+            }
+            
+            log("Playing test tone...");
+            pcmPlayer.feed(testBuffer.buffer);
+        }
+
+        // In your testDatabaseConnection function
+        function testDatabaseConnection() {
+            console.log("Test Database button clicked");
+            if (socket && socket.readyState === WebSocket.OPEN) {
+                console.log("WebSocket is open, sending test_database message");
+                socket.send(JSON.stringify({
+                    type: 'test_database'
+                }));
+            } else {
+                console.log("WebSocket not ready:", socket ? 
+                    `ReadyState = ${socket.readyState} (${socket.readyState === WebSocket.OPEN ? 'OPEN' : 'NOT OPEN'})` : 
+                    "undefined");
+            }
+        }
+        
+        connectBtn.addEventListener('click', connectWebSocket);
+        startBtn.addEventListener('click', startRecording);
+        stopBtn.addEventListener('click', stopRecording);
+        
+        window.addEventListener('beforeunload', () => {
+            if (socket && socket.readyState === WebSocket.OPEN) {
+                socket.close();
+            }
+            if (isRecording) {
+                isRecording = false;
+                
+                if (processorNode) {
+                    processorNode.disconnect();
+                    sourceNode.disconnect();
+                }
+                
+                if (audioStream) {
+                    audioStream.getTracks().forEach(track => track.stop());
+                }
+            }
+        });
+    </script>
+</body>
+</html>
+
