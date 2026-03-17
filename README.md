@@ -1,4 +1,4 @@
-# Companion — Real-Time AI Voice Chat
+# Companion — Real-Time Voice Chat
 
 A real-time voice conversation app powered by Django, WebSockets, and the OpenAI Realtime API. Speak into your browser microphone and get live audio responses from an AI companion that acts as an empathetic friend and therapist.
 
